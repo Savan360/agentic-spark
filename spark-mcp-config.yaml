@@ -1,0 +1,27 @@
+servers:
+  local:
+    url: "http://spark-history-server:18080"
+    default: true
+    verify_ssl: true
+    include_plan_description: false
+
+mcp:
+  transport: streamable-http
+  transports:
+    - streamable-http
+  address: "0.0.0.0"
+  port: "18888"
+  debug: true
+  transport_security:
+    enable_dns_rebinding_protection: true
+    allowed_hosts:
+      - "localhost:*"
+      - "127.0.0.1:*"
+      - "spark-mcp-server:*"
+      - "host.docker.internal:*"
+      - "docker.internal:*"
+    allowed_origins:
+      - "http://localhost:*"
+      - "http://spark-mcp-server:*"
+      - "http://host.docker.internal:*"
+      - "http://docker.internal:*"

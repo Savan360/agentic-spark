@@ -1,5 +1,5 @@
-# LibreChat Configuration File
-# For more information, see: https://www.librechat.ai/docs/configuration/librechat_yaml
+---
+# LibreChat Configuration File For more information, see: https://www.librechat.ai/docs/configuration/librechat_yaml
 
 version: 1.3.1
 
@@ -11,12 +11,11 @@ interface:
   fileCitations: true
 
   # MCP Servers configuration
-  # Controls user permissions for MCP (Model Context Protocol) server management
   mcpServers:
-    use: true # Allow users to use configured MCP servers
-    share: false # Allow users to share MCP servers with other users
-    create: true # Allow users to create and manage new MCP servers
-    public: false # Allow users to share MCP servers publicly (with everyone)
+    use: true    # Allow users to use configured MCP servers
+    share: false  # Allow users to share MCP servers
+    create: true  # Allow users to create and manage new MCP servers
+    public: false  # Allow users to share MCP servers publicly
 
 endpoints:
   agents:
@@ -42,20 +41,213 @@ endpoints:
   google:
     fetch: true
 
+  # Custom endpoints for all models
+  custom:
+    # 1. Qwen3 model running on local vLLM server
+    - name: 'Qwen3 Local'
+      apiKey: 'dummy'
+      baseURL: 'http://host.docker.internal:8001/v1'
+      models:
+        default: ['Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8']
+        fetch: true
+      titleConvo: true
+      titleModel: 'Qwen3-Coder'
+      modelDisplayLabel: 'Qwen3 (Local)'
+
+    # 2. Kimi K2.5 model running on local vLLM server
+    - name: 'Kimi Local'
+      apiKey: 'dummy'
+      baseURL: 'http://host.docker.internal:8002/v1'
+      models:
+        default: ['moonshotai/Kimi-K2.5']
+        fetch: true
+      titleConvo: true
+      titleModel: 'Kimi-K2.5'
+      modelDisplayLabel: 'Kimi K2.5 (Local)'
+
+    # 3. Groq API
+    - name: 'Groq'
+      apiKey: '${GROQ_API_KEY}'
+      baseURL: 'https://api.groq.com/openai/v1'
+      models:
+        default: ['llama-3.3-70b-versatile']
+        available:
+          - 'llama-3.3-70b-versatile'
+          - 'llama-3.1-8b-instant'
+          - 'meta-llama/llama-4-scout-17b-16e-instruct'
+          - 'meta-llama/llama-4-maverick-17b-128e-instruct'
+          - 'mixtral-8x7b-32768'
+          - 'gemma2-9b-it'
+          - 'deepseek-r1-distill-llama-70b'
+          - 'qwen-2.5-32b'
+          - 'moonshotai/kimi-k2-instruct-0905'
+        fetch: true
+      titleConvo: true
+      titleModel: 'llama-3.3-70b-versatile'
+      modelDisplayLabel: 'Groq'
+
+    # 4. OpenRouter API
+    - name: 'OpenRouter'
+      apiKey: '${OPENROUTER_KEY}'
+      baseURL: 'https://openrouter.ai/api/v1'
+      maxTokens: 5000
+      models:
+        default: ['meta-llama/llama-3.1-8b-instruct']
+        available:
+          - 'meta-llama/llama-3.1-8b-instruct'
+          - 'meta-llama/llama-3.3-70b-versatile'
+          - 'qwen/qwen3-32b'
+          - 'google/gemini-2.0-flash-lite-preview-02-05'
+        fetch: true
+      titleConvo: true
+      titleModel: 'meta-llama/llama-3.1-8b-instruct'
+      modelDisplayLabel: 'OpenRouter'
+
+    # 5. OpenModel API
+    - name: 'OpenModel'
+      apiKey: '${OPENMODEL_API_KEY}'
+      baseURL: 'https://api.openmodel.ai//v1/responses'
+      models:
+        default: ['gpt-5.4']
+        available:
+          - 'deepseek-v4-flash'
+          - 'qwen3.6-flash'
+          - 'gemini-3.1-flash-lite-preview'
+          - 'gpt-5.4-mini'
+          - 'mimo-v2-flash'
+          - 'claude-haiku-4-5-20251001'
+          - 'MiniMax-M2.5'
+          - 'kimi-k2.5'
+        fetch: true
+      titleConvo: true
+      titleModel: 'gpt-5.4'
+      modelDisplayLabel: 'OpenModel'
+
+# ==============================================
+# НАСТРОЙКИ MCP (Model Context Protocol)
+# ==============================================
+
+# Разрешенные домены для MCP-серверов
 mcpSettings:
   allowedDomains:
-    - "http://clickhouse-mcp:8000"
-    - "https://mcp.clickhouse.cloud/mcp"
-    - "host.docker.internal" # Docker host access (required for Docker setups)
-
+    # ClickHouse MCP
+    - 'http://clickhouse-mcp:8000'
+    - 'https://mcp.clickhouse.cloud/mcp'
+    # Grafana MCP
+    - 'http://grafana-mcp:8080'
+    # PostgreSQL MCP
+    - 'http://postgres-mcp:8100'
+    # OTel MCP
+    - 'http://otel-mcp:3001'
+    # Spark MCP
+    - 'http://spark-mcp-server:18888'
+    # Другие сервисы
+    - 'host.docker.internal'
+    - 'http://spark-history-server:18080'
+    - 'http://redis:6379'
+    - 'http://elasticsearch:9200'
+    - 'http://minio:9000'
+    - 'http://prometheus:9090'
+    - 'http://mcp-analytics:8001'
+    - 'http://host.docker.internal:8001'
+    - '172.31.0.15'
+    - 'http://grafana-mcp:8000'
+# Конфигурация MCP-серверов (все через SSE)
 mcpServers:
-  ClickHouse-Local:
+  # ============================================
+  # 1. ClickHouse MCP - SSE
+  # ============================================
+  clickhouse:
+    type: sse
+    url: http://clickhouse-mcp:8000/sse
+    timeout: 60000
+    serverInstructions: |
+      Use this ClickHouse MCP server ONLY for analytics questions.
+      CRITICAL RULES:
+      1. Never invent tables, columns, or data
+      2. Always inspect schema first using list_tables or list_databases
+      3. Write only SELECT queries (read-only)
+      4. Use aggregate queries (COUNT, AVG, GROUP BY) for analytics
+      5. Answer ONLY from actual query results
+      6. If data doesn't exist, say "Данные не найдены"
+      Response style:
+      - Use concise neutral Russian
+      - Do not show internal reasoning or raw JSON
+      - Do not use playful words like "Почемучка"
+      - Explain results clearly with numbers
+
+  # ============================================
+  # 2. Grafana MCP - SSE
+  # ============================================
+  grafana:
+    type: sse
+    url: "http://grafana-mcp:8000/sse"
+    timeout: 60000
+    serverInstructions: |
+      Use this Grafana MCP server only when the user asks to create, find, inspect, or update Grafana dashboards or visualizations.
+      For analytics data, use ClickHouse MCP first to produce the exact SELECT query and result rows, then use Grafana MCP to create or update a dashboard/panel based on that query.
+      Prefer concise dashboard and panel titles. Use the existing ClickHouse datasource when creating panels.
+
+  # ============================================
+  # 3. Spark MCP - SSE
+  # ============================================
+  Spark-mcp:
     type: streamable-http
-    url: http://clickhouse-mcp:8000/mcp
-    timeout: 60000 # 1 minute timeout
+    url: http://spark-mcp-server:18888/mcp
+    timeout: 60000
+  # ============================================
+  # 4. PostgreSQL MCP - SSE (закомментирован, но готов к использованию)
+  # ============================================
+  # postgres:
+  #   type: sse
+  #   url: http://postgres-mcp:8100/mcp
+  #   timeout: 60000
+
+  # ============================================
+  # 5. OTel MCP - SSE (закомментирован, но готов к использованию)
+  # ============================================
+  # otel:
+  #   type: sse
+  #   url: http://otel-mcp:3001/mcp
+  #   timeout: 60000
+
+  # ============================================
+  # 6. Redis MCP - SSE (закомментирован)
+  # ============================================
+  # redis:
+  #   type: sse
+  #   url: http://redis:6379/mcp
+  #   timeout: 30000
+
+  # ============================================
+  # 7. Elasticsearch MCP - SSE (закомментирован)
+  # ============================================
+  # elasticsearch:
+  #   type: sse
+  #   url: http://elasticsearch:9200/mcp
+  #   timeout: 30000
+
+  # ============================================
+  # 8. Prometheus MCP - SSE (закомментирован)
+  # ============================================
+  # prometheus:
+  #   type: sse
+  #   url: http://prometheus:9090/mcp
+  #   timeout: 30000
+
+  # ============================================
+  # 9. MinIO MCP - SSE (закомментирован)
+  # ============================================
+  # minio:
+  #   type: sse
+  #   url: http://minio:9000/mcp
+  #   timeout: 60000
+  analytics:
+    type: streamable-http
+    url: "http://mcp-analytics:8001/"
+    timeout: 6000000
     headers:
-      Authorization: "Bearer ${CLICKHOUSE_MCP_AUTH_TOKEN}"
-  ClickHouse-Cloud:
-    type: streamable-http
-    url: https://mcp.clickhouse.cloud/mcp
-    timeout: 60000 # 1 minute timeout
+      Accept: "application/json, text/event-stream"
+    serverInstructions: |
+      Используй этот сервер для запуска аналитики по данным (ClickHouse, Elasticsearch).
+      Инструмент: run_analytics(start_date, end_date, index).

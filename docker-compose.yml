@@ -1,8 +1,619 @@
-# Main Docker Compose file
-# Includes all services: Langfuse, ClickHouse MCP, LibreChat, and the Admin Panel
+version: '3.8'
 
-include:
-  - langfuse-compose.yml
-  - clickhouse-mcp-compose.yml
-  - librechat-compose.yml
-  - admin-panel-compose.yml
+networks:
+  agentic-network:
+    name: agentic-network
+    driver: bridge
+
+volumes:
+  librechat_mongodb_data:
+  librechat_meili_data:
+  librechat_vectordb_data:
+  librechat_images:
+  librechat_uploads:
+  langfuse_postgres_data:
+  langfuse_clickhouse_data:
+  langfuse_minio_data:
+  clickhouse_data:
+  elasticsearch_data:
+  grafana_data:
+  prometheus_data:
+  redis_data:
+  spark_data:
+
+services:
+  # ============================================
+  # 1. ClickHouse
+  # ============================================
+  clickhouse:
+    image: clickhouse/clickhouse-server:latest
+    container_name: clickhouse
+    hostname: clickhouse
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    environment:
+      - CLICKHOUSE_DB=${CLICKHOUSE_DB:-default}
+      - CLICKHOUSE_USER=${CLICKHOUSE_USER:-default}
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD}
+      - CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1  # Добавьте для управления доступом
+    networks:
+      - agentic-network
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ============================================
+  # 2. ClickHouse MCP Server (SSE)
+  # ============================================
+  clickhouse-mcp:
+    image: python:3.13-slim
+    container_name: clickhouse-mcp
+    hostname: clickhouse-mcp
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      - CLICKHOUSE_HOST=clickhouse
+      - CLICKHOUSE_PORT=8123
+      - CLICKHOUSE_USER=${CLICKHOUSE_USER:-default}
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD}
+      - CLICKHOUSE_DATABASE=${CLICKHOUSE_DB:-default}
+      - CLICKHOUSE_SECURE=false
+      - CLICKHOUSE_MCP_SERVER_TRANSPORT=sse
+      - CLICKHOUSE_MCP_BIND_HOST=0.0.0.0
+      - CLICKHOUSE_MCP_AUTH_DISABLED=true
+    command: >
+      sh -c "
+          pip install --no-cache-dir uv &&
+        uv run --with mcp-clickhouse --python 3.13 mcp-clickhouse --sse --host 0.0.0.0 --port 8000
+      "
+    networks:
+      - agentic-network
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    stdin_open: true   # ← Важно для stdio
+    tty: true
+  # ============================================
+  # 3. Grafana MCP Server
+  # ============================================
+  grafana-mcp:
+    image: grafana/mcp-grafana:latest
+    container_name: grafana-mcp
+    hostname: grafana-mcp
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8002:8000"
+    environment:
+      - GRAFANA_URL=http://grafana:3000
+      - GRAFANA_SERVICE_ACCOUNT_TOKEN=${GRAFANA_SERVICE_ACCOUNT_TOKEN}
+      - MCP_LOG_LEVEL=info
+    networks:
+      - agentic-network
+    depends_on:
+      - grafana
+  # ============================================
+  # 4. PostgreSQL
+  # ============================================
+  postgres:
+    image: postgres:17-alpine
+    container_name: postgres
+    hostname: postgres
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - langfuse_postgres_data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_USER=${LANGFUSE_DB_USER:-postgres}
+      - POSTGRES_PASSWORD=${LANGFUSE_DB_PASSWORD:-postgres}
+      - POSTGRES_DB=${LANGFUSE_DB_NAME:-langfuse}
+    networks:
+      - agentic-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${LANGFUSE_DB_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ============================================
+  # 5. PostgreSQL MCP
+  # ============================================
+  postgres-mcp:
+    image: postgres:17-alpine
+    container_name: postgres-mcp
+    hostname: postgres-mcp
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8100:5432"
+    environment:
+      - POSTGRES_USER=${LANGFUSE_DB_USER:-postgres}
+      - POSTGRES_PASSWORD=${LANGFUSE_DB_PASSWORD:-postgres}
+      - POSTGRES_DB=${LANGFUSE_DB_NAME:-langfuse}
+      - POSTGRES_CONNECTION_STRING=postgresql://${LANGFUSE_DB_USER:-postgres}:${LANGFUSE_DB_PASSWORD:-postgres}@postgres:5432/${LANGFUSE_DB_NAME:-langfuse}
+    networks:
+      - agentic-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ============================================
+  # 6. Redis
+  # ============================================
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    hostname: redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    networks:
+      - agentic-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ============================================
+  # 7. MinIO
+  # ============================================
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    hostname: minio
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9092:9000"
+      - "127.0.0.1:9093:9001"
+    volumes:
+      - langfuse_minio_data:/data
+    environment:
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER:-minioadmin}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-minioadmin}
+    command: server /data --console-address ":9001"
+    networks:
+      - agentic-network
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ============================================
+  # 8. Langfuse Web
+  # ============================================
+  langfuse-web:
+    image: langfuse/langfuse:3
+    container_name: langfuse-web
+    hostname: langfuse-web
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    environment:
+      - NEXTAUTH_SECRET=${NEXTAUTH_SECRET}
+      - NEXTAUTH_URL=${NEXTAUTH_URL}
+      - DATABASE_URL=${DATABASE_URL}
+      - CLICKHOUSE_URL=${CLICKHOUSE_URL}
+      - CLICKHOUSE_USER=${CLICKHOUSE_USER:-default}
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD}
+      - CLICKHOUSE_MIGRATION_URL=${CLICKHOUSE_MIGRATION_URL}
+      - REDIS_CONNECTION_STRING=redis://redis:6379
+      - LANGFUSE_S3_EVENT_UPLOAD_BUCKET=langfuse
+      - LANGFUSE_S3_EVENT_UPLOAD_REGION=us-east-1
+      - LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID=${MINIO_ROOT_USER:-minioadmin}
+      - LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY=${MINIO_ROOT_PASSWORD:-minioadmin}
+      - LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT=http://minio:9000
+      - LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE=true
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
+      - SALT=${SALT}
+      - LANGFUSE_INIT_ORG_ID=${LANGFUSE_INIT_ORG_ID}
+      - LANGFUSE_INIT_ORG_NAME=${LANGFUSE_INIT_ORG_NAME}
+      - LANGFUSE_INIT_PROJECT_ID=${LANGFUSE_INIT_PROJECT_ID}
+      - LANGFUSE_INIT_PROJECT_NAME=${LANGFUSE_INIT_PROJECT_NAME}
+      - LANGFUSE_INIT_PROJECT_PUBLIC_KEY=${LANGFUSE_INIT_PROJECT_PUBLIC_KEY}
+      - LANGFUSE_INIT_PROJECT_SECRET_KEY=${LANGFUSE_INIT_PROJECT_SECRET_KEY}
+      - LANGFUSE_INIT_USER_EMAIL=${LANGFUSE_INIT_USER_EMAIL}
+      - LANGFUSE_INIT_USER_PASSWORD=${LANGFUSE_INIT_USER_PASSWORD}
+      - LANGFUSE_INIT_USER_NAME=${LANGFUSE_INIT_USER_NAME}
+    networks:
+      - agentic-network
+
+  # ============================================
+  # 9. Langfuse Worker
+  # ============================================
+  langfuse-worker:
+    image: langfuse/langfuse-worker:3
+    container_name: langfuse-worker
+    hostname: langfuse-worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=${DATABASE_URL}
+      - CLICKHOUSE_URL=${CLICKHOUSE_URL}
+      - CLICKHOUSE_USER=${CLICKHOUSE_USER:-default}
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD}
+      - CLICKHOUSE_MIGRATION_URL=${CLICKHOUSE_MIGRATION_URL}
+      - REDIS_CONNECTION_STRING=redis://redis:6379
+      - LANGFUSE_S3_EVENT_UPLOAD_BUCKET=langfuse
+      - LANGFUSE_S3_EVENT_UPLOAD_REGION=us-east-1
+      - LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID=${MINIO_ROOT_USER:-minioadmin}
+      - LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY=${MINIO_ROOT_PASSWORD:-minioadmin}
+      - LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT=http://minio:9000
+      - LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE=true
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
+      - SALT=${SALT}
+    networks:
+      - agentic-network
+
+  # ============================================
+  # 10. Grafana
+  # ============================================
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    hostname: grafana
+    restart: unless-stopped
+    ports:
+      - "3002:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin123}
+      - GF_INSTALL_PLUGINS=grafana-clickhouse-datasource
+      - GF_AUTH_ANONYMOUS_ENABLED=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+    networks:
+      - agentic-network
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  # ============================================
+  # 11. MongoDB
+  # ============================================
+  mongodb:
+    image: mongo:8.0.17
+    container_name: mongodb
+    hostname: mongodb
+    restart: unless-stopped
+    volumes:
+      - librechat_mongodb_data:/data/db
+    command: mongod --noauth
+    ports:
+      - "127.0.0.1:27017:27017"
+    networks:
+      - agentic-network
+
+  # ============================================
+  # 12. Meilisearch
+  # ============================================
+  meilisearch:
+    image: getmeili/meilisearch:v1.12.3
+    container_name: meilisearch
+    hostname: meilisearch
+    restart: unless-stopped
+    environment:
+      - MEILI_HOST=http://meilisearch:7700
+      - MEILI_NO_ANALYTICS=true
+      - MEILI_MASTER_KEY=${MEILI_MASTER_KEY}
+    volumes:
+      - librechat_meili_data:/meili_data
+    ports:
+      - "127.0.0.1:7700:7700"
+    networks:
+      - agentic-network
+
+  # ============================================
+  # 13. VectorDB (pgvector)
+  # ============================================
+  vectordb:
+    image: pgvector/pgvector:0.8.0-pg15-trixie
+    container_name: vectordb
+    hostname: vectordb
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${VECTORDB_DB:-mydatabase}
+      - POSTGRES_USER=${VECTORDB_USER:-myuser}
+      - POSTGRES_PASSWORD=${VECTORDB_PASSWORD:-mypassword}
+    volumes:
+      - librechat_vectordb_data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5433:5432"
+    networks:
+      - agentic-network
+
+  # ============================================
+  # 14. LibreChat
+  # ============================================
+  librechat:
+    image: ghcr.io/danny-avila/librechat:latest
+    container_name: librechat
+    hostname: librechat
+    restart: unless-stopped
+    env_file:
+      - .env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${LIBRECHAT_PORT:-3080}:${LIBRECHAT_PORT:-3080}"
+    depends_on:
+      mongodb:
+        condition: service_started
+      meilisearch:
+        condition: service_started
+      vectordb:
+        condition: service_started
+      clickhouse-mcp:
+        condition: service_started
+      grafana-mcp:
+        condition: service_started
+      langfuse-web:
+        condition: service_started
+    environment:
+      - HOST=0.0.0.0
+      - PORT=${LIBRECHAT_PORT:-3080}
+      - MONGO_URI=mongodb://mongodb:27017/LibreChat
+      - MEILI_HOST=http://meilisearch:7700
+      - JWT_SECRET=${JWT_SECRET}
+      - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET}
+      - MEILI_MASTER_KEY=${MEILI_MASTER_KEY}
+      - VECTORDB_DB=${VECTORDB_DB:-mydatabase}
+      - VECTORDB_USER=${VECTORDB_USER:-myuser}
+      - VECTORDB_PASSWORD=${VECTORDB_PASSWORD:-mypassword}
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY}
+      - LANGFUSE_BASE_URL=${LANGFUSE_BASE_URL:-http://langfuse-web:3000}
+      - CREDS_KEY=${CREDS_KEY}
+      - CREDS_IV=${CREDS_IV}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - GOOGLE_KEY=${GOOGLE_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - GROQ_API_KEY=${GROQ_API_KEY}
+      - OPENROUTER_KEY=${OPENROUTER_KEY}
+      - OPENMODEL_API_KEY=${OPENMODEL_API_KEY}
+      - ALLOW_REGISTRATION=true
+      - ALLOW_EMAIL_LOGIN=true
+      - ALLOW_UNVERIFIED_EMAIL_LOGIN=true
+      - ALLOW_PASSWORD_RESET=true
+      - DOMAIN_CLIENT=http://localhost:3080
+      - DOMAIN_SERVER=http://localhost:3080
+    volumes:
+      - ./librechat.yaml:/app/librechat.yaml:ro
+      - ./librechat.example.yaml:/app/librechat.example.yaml:ro
+      - librechat_images:/app/client/public/images
+      - librechat_uploads:/app/uploads
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - agentic-network
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:${LIBRECHAT_PORT:-3080}/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ============================================
+  # 15. Admin Panel
+  # ============================================
+  admin-panel:
+    image: ghcr.io/clickhouse/librechat-admin-panel:latest
+    container_name: admin-panel
+    hostname: admin-panel
+    restart: unless-stopped
+    ports:
+      - "${ADMIN_PANEL_PORT:-3081}:3081"
+    environment:
+      - SESSION_SECRET=${ADMIN_PANEL_SESSION_SECRET}
+      - API_URL=http://librechat:${LIBRECHAT_PORT:-3080}
+    networks:
+      - agentic-network
+    depends_on:
+      librechat:
+        condition: service_healthy
+
+  # ============================================
+  # 16. Prometheus
+  # ============================================
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    hostname: prometheus
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.enable-lifecycle'
+    networks:
+      - agentic-network
+
+  # ============================================
+  # 17. Elasticsearch
+  # ============================================
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.0
+    container_name: elasticsearch
+    hostname: elasticsearch
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9200:9200"
+      - "127.0.0.1:9300:9300"
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    networks:
+      - agentic-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9200/_cluster/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ============================================
+  # 18. Spark History Server
+  # ============================================
+  spark-history-server:
+    image: apache/spark:3.5.5
+    container_name: spark-history-server
+    hostname: spark-history-server
+    restart: unless-stopped
+    ports:
+      - "18080:18080"
+    volumes:
+      - spark_data:/mnt/data
+    environment:
+      - SPARK_HISTORY_OPTS=-Dspark.history.fs.logDirectory=/mnt/data/logs -Dspark.history.ui.port=18080
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.history.HistoryServer
+    networks:
+      - agentic-network
+  # ============================================
+  # 19. Spark MCP Server
+  # ============================================
+  spark-mcp-server:
+    image: python:3.12-slim
+    container_name: spark-mcp-server
+    hostname: spark-mcp-server
+    restart: unless-stopped
+    env_file:
+      - .env
+    depends_on:
+      - spark-history-server
+    environment:
+    # Переменные окружения для переопределения параметров config.yaml [citation:1]
+      - SHS_MCP_PORT=18888
+      - SHS_MCP_TRANSPORT=streamable-http
+      - SHS_MCP_ADDRESS=0.0.0.0
+      - SHS_MCP_DEBUG=true
+      - SHS_MCP_ALLOWED_HOSTS=*
+    ports:
+      - "18888:18888"
+    volumes:
+      - ./spark-mcp-config.yaml:/app/config.yaml:ro  # Монтируем правильный конфиг
+    networks:
+      - agentic-network
+    command: >
+      sh -c "
+        pip install --no-cache-dir mcp-apache-spark-history-server &&
+        python -m spark_history_mcp.core.main --config /app/config.yaml
+      "
+  # ============================================
+  # 20. OTEL MCP
+  # ============================================
+  otel-mcp:
+    image: otel/opentelemetry-collector:latest
+    container_name: otel-mcp
+    hostname: otel-mcp
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3001:3001"
+    environment:
+      - ELASTICSEARCH_URL=http://elasticsearch:9200
+      - PROMETHEUS_URL=http://prometheus:9090
+      - OTLP_GRPC_ENDPOINT=http://otel-collector:4317
+    networks:
+      - agentic-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      prometheus:
+        condition: service_healthy
+  spark-master:
+    image: apache/spark:3.5.5
+    container_name: spark-master
+    hostname: spark-master
+    restart: unless-stopped
+    user: root
+    ports:
+      - "7077:7077"   # порт для подключения
+      - "8082:8080"   # UI Master
+    command: >
+      sh -c "
+        pip install --user --no-cache-dir faker elasticsearch requests &&
+        /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+      "
+    volumes:
+      - spark_data:/mnt/data
+      - ./jars:/opt/spark/extra-jars        # JAR-файлы ClickHouse/Elasticsearch
+      - ./tools:/opt/spark/work-dir          # Ваши скрипты
+    networks:
+      - agentic-network
+
+  spark-worker:
+    image: apache/spark:3.5.5
+    container_name: spark-worker
+    hostname: spark-worker
+    restart: unless-stopped
+    depends_on:
+    - spark-master
+    ports:
+    - "8081:8081"   # UI Worker
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    volumes:
+      - spark_data:/mnt/data
+      - ./jars:/opt/spark/extra-jars
+      - ./tools:/opt/spark/work-dir
+    networks:
+      - agentic-network
+
+  mcp-analytics:
+    image: python:3.13-slim
+    container_name: mcp-analytics
+    hostname: mcp-analytics
+    restart: unless-stopped
+    ports:
+      - "8001:8001"
+    volumes:
+      - ./mcp-analytics:/app
+      - ./tools:/opt/spark/work-dir
+      # КРИТИЧЕСКИ ВАЖНО: без этого ваш скрипт не сможет делать "docker exec"
+      - /var/run/docker.sock:/var/run/docker.sock
+    working_dir: /app
+    environment:
+      - PYTHONUNBUFFERED=1
+      - MCP_HOST=0.0.0.0
+      - MCP_PORT=8001
+    command: >
+      sh -c "
+        apt-get update &&
+        apt-get install -y docker.io &&
+        rm -rf /var/lib/apt/lists/* &&
+        pip install --no-cache-dir fastmcp requests &&
+        python /app/mcp_server.py
+      "
+    networks:
+      - agentic-network
+    depends_on:
+      - spark-master
+      - clickhouse

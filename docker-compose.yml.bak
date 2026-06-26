@@ -1,0 +1,47 @@
+version: '3.8'
+
+networks:
+  clickhouse:
+    image: clickhouse/clickhouse-server:latest
+    container_name: clickhouse
+    hostname: clickhouse
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    environment:
+      - CLICKHOUSE_DB=${CLICKHOUSE_DB:-default}
+      - CLICKHOUSE_USER=${CLICKHOUSE_USER:-default}
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD}
+    networks:
+      - agentic-network
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  agentic-network:
+    name: agentic-network
+    driver: bridge
+
+volumes:
+  librechat_mongodb_data:
+  librechat_meili_data:
+  librechat_vectordb_data:
+  librechat_images:
+  librechat_uploads:
+  langfuse_postgres_data:
+  langfuse_clickhouse_data:
+  langfuse_minio_data:
+  clickhouse_data:
+  elasticsearch_data:
+  grafana_data:
+  prometheus_data:
+  spark_data:
+
+services:
+  # ============================================
+  # ClickHouse
+  # ============================================
