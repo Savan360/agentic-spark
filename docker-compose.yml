@@ -94,7 +94,8 @@ services:
       - GRAFANA_URL=http://grafana:3000
       - GRAFANA_SERVICE_ACCOUNT_TOKEN=${GRAFANA_SERVICE_ACCOUNT_TOKEN}
       - MCP_LOG_LEVEL=info
-    networks:
+    - PUBLIC_URL=http://34.67.47.104/:3002
+  networks:
       - agentic-network
     depends_on:
       - grafana
@@ -287,6 +288,8 @@ services:
       - GF_INSTALL_PLUGINS=grafana-clickhouse-datasource
       - GF_AUTH_ANONYMOUS_ENABLED=false
       - GF_PROVISIONING_DATASOURCES={"apiVersion":1,"datasources":[{"name":"Elasticsearch","type":"elasticsearch","url":"http://elasticsearch:9200","jsonData":{"index":"transaction-logs","timeField":"@timestamp","esVersion":"8.0.0","logMessageField":"_source","maxConcurrentShardRequests":5,"minTimeInterval":"10s","defaultQueryMode":"Logs"},"editable":true}]}
+      - GF_SERVER_ROOT_URL=${GRAFANA_ROOT_URL}
+      - GF_SERVER_SERVE_FROM_SUB_PATH=false
     volumes:
       - grafana_data:/var/lib/grafana
     networks:

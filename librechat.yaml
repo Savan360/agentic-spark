@@ -150,6 +150,7 @@ mcpSettings:
     - 'http://host.docker.internal:8001'
     - '172.31.0.15'
     - 'http://grafana-mcp:8000'
+    - 'http://34.67.47.104'
 # Конфигурация MCP-серверов (все через SSE)
 mcpServers:
   # ============================================
@@ -160,20 +161,9 @@ mcpServers:
     url: http://clickhouse-mcp:8000/sse
     timeout: 60000
     serverInstructions: |
-      Use this ClickHouse MCP server ONLY for analytics questions.
-      CRITICAL RULES:
-      1. Never invent tables, columns, or data
-      2. Always inspect schema first using list_tables or list_databases
-      3. Write only SELECT queries (read-only)
-      4. Use aggregate queries (COUNT, AVG, GROUP BY) for analytics
-      5. Answer ONLY from actual query results
-      6. If data doesn't exist, say "Данные не найдены"
-      Response style:
-      - Use concise neutral Russian
-      - Do not show internal reasoning or raw JSON
-      - Do not use playful words like "Почемучка"
-      - Explain results clearly with numbers
-
+      Этот сервер предназначен для анализа данных, хранящихся в ClickHouse (например, observability: трассы, спаны, метрики).
+      Используй его только если пользователь явно просит данные из ClickHouse или если упоминаются таблицы traces/observations/scores.
+      Для логов транзакций (индекс transaction-logs) используй analytics-сервер.
   # ============================================
   # 2. Grafana MCP - SSE
   # ============================================
@@ -182,10 +172,17 @@ mcpServers:
     url: "http://grafana-mcp:8000/sse"
     timeout: 60000
     serverInstructions: |
-      Use this Grafana MCP server only when the user asks to create, find, inspect, or update Grafana dashboards or visualizations.
-      For analytics data, use ClickHouse MCP first to produce the exact SELECT query and result rows, then use Grafana MCP to create or update a dashboard/panel based on that query.
-      Prefer concise dashboard and panel titles. Use the existing ClickHouse datasource when creating panels.
-
+      Используй этот сервер для создания, поиска, обновления дашбордов в Grafana.
+      В Grafana уже есть источник данных Elasticsearch (название: "Elasticsearch - transaction-logs").
+      Для создания дашборда на основе логов:
+      1. Сначала выполни run_analytics, чтобы получить текстовую сводку (покажи её пользователю).
+      2. Затем создай дашборд в Grafana, используя тот же индекс и период, с панелями:
+         - График количества записей по дням (временной ряд)
+         - Распределение по статусам (круговая диаграмма)
+         - Топ сервисов по ошибкам (столбчатая диаграмма)
+         - Средняя длительность по дням (линейный график)
+      Для построения панелей используй существующий Datasource Elasticsearch.
+      Названия панелей делай краткими и понятными (например, "Записи по дням").
   # ============================================
   # 3. Spark MCP - SSE
   # ============================================
@@ -247,5 +244,22 @@ mcpServers:
     headers:
       Accept: "application/json, text/event-stream"
     serverInstructions: |
-      Используй этот сервер для запуска аналитики по данным (ClickHouse, Elasticsearch).
-      Инструмент: run_analytics(start_date, end_date, index).
+      Этот сервер предоставляет универсальный инструмент run_analytics для анализа логов из Elasticsearch.
+      Инструмент автоматически определяет структуру данных (поля времени, статуса, сервиса, длительности) для любого индекса.
+
+      Как использовать:
+      - По умолчанию: run_analytics(start_date, end_date, index) – скрипт сам определит нужные поля.
+      - Для точного контроля можно передать параметры:
+        * time_field (поле времени, например @timestamp)
+        * status_field (поле статуса, например level)
+        * service_field (поле сервиса, например component)
+        * duration_field (поле длительности, например duration_ms)
+        * group_fields (дополнительные поля для группировки, например region version)
+
+      Примеры запросов от пользователя:
+      - "Проанализируй логи из индекса transaction-logs за 2020–2024 годы"
+      - "Покажи сводку по моим логам за последний месяц"
+      - "Сделай анализ логов с полем времени @timestamp и статусом result"
+
+      После выполнения анализа покажи пользователю текстовую сводку.
+      Затем, если пользователь хочет визуализацию, используй Grafana MCP для создания дашборда на основе тех же данных.
