@@ -1,80 +1,192 @@
 #!/usr/bin/env python3
 import argparse
-from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, count, avg, sum, when, to_date, lit
+import json
+from elasticsearch import Elasticsearch
+
+def autodetect_fields(es, index):
+    """Определяет поля времени, статуса, сервиса, длительности и группировки."""
+    # Получаем маппинг
+    mapping = es.indices.get_mapping(index=index)[index]['mappings']['properties']
+    
+    # Получаем один документ
+    doc = es.search(index=index, size=1)['hits']['hits'][0]['_source']
+    
+    time_field = None
+    status_field = None
+    service_field = None
+    duration_field = None
+    extra_fields = []
+    
+    # Определяем возможные поля по именам и типам
+    for field, info in mapping.items():
+        field_type = info.get('type', '')
+        # Поле времени
+        if field_type == 'date' or any(key in field.lower() for key in ['time', 'timestamp', 'date']):
+            if time_field is None:
+                time_field = field
+        # Поле статуса
+        if field_type in ['keyword', 'text'] and any(key in field.lower() for key in ['status', 'level', 'result']):
+            # Проверяем значения в документе
+            val = doc.get(field)
+            if val and isinstance(val, str) and val.lower() in ['success', 'failure', 'ok', 'error']:
+                status_field = field
+        # Поле сервиса
+        if field_type in ['keyword', 'text'] and any(key in field.lower() for key in ['service', 'component', 'app']):
+            service_field = field
+        # Поле длительности
+        if field_type in ['long', 'integer'] and any(key in field.lower() for key in ['duration', 'latency', 'response']):
+            duration_field = field
+        # Дополнительные поля для группировки (keyword, не использованные выше)
+        if field_type == 'keyword' and field not in [time_field, status_field, service_field, duration_field]:
+            extra_fields.append(field)
+    
+    # Если какие-то поля не найдены, используем стандартные имена
+    if time_field is None:
+        time_field = 'timestamp'
+    if status_field is None:
+        status_field = 'status'
+    if service_field is None:
+        service_field = 'service'
+    if duration_field is None:
+        duration_field = 'duration_ms'
+    
+    # Ограничим количество дополнительных полей до 3
+    extra_fields = extra_fields[:3]
+    
+    return time_field, status_field, service_field, duration_field, extra_fields
+
+def build_aggregations(time_field, status_field, service_field, duration_field, extra_fields):
+    """Динамически строит агрегации на основе определённых полей."""
+    aggs = {
+        "total_count": {"value_count": {"field": time_field}},
+        "avg_duration": {"avg": {"field": duration_field}},
+    }
+    if status_field:
+        aggs["status_summary"] = {
+            "terms": {"field": f"{status_field}.keyword" if status_field != "timestamp" else status_field}
+        }
+        aggs["error_filter"] = {
+            "filter": {"term": {f"{status_field}.keyword": "failure"}}
+        }
+    if service_field and status_field:
+        aggs["top_error_services"] = {
+            "terms": {"field": f"{service_field}.keyword", "size": 5},
+            "aggs": {
+                "failures": {
+                    "filter": {"term": {f"{status_field}.keyword": "failure"}}
+                }
+            }
+        }
+    daily_aggs = {
+        "date_histogram": {
+            "field": time_field,
+            "calendar_interval": "day",
+            "format": "yyyy-MM-dd"
+        }
+    }
+    if status_field:
+        daily_aggs["aggs"] = {
+            "success": {"filter": {"term": {f"{status_field}.keyword": "success"}}},
+            "failure": {"filter": {"term": {f"{status_field}.keyword": "failure"}}}
+        }
+    aggs["daily_stats"] = daily_aggs
+    for field in extra_fields:
+        aggs[f"group_by_{field}"] = {
+            "terms": {"field": f"{field}.keyword" if field != "timestamp" else field, "size": 10}
+        }
+    return aggs
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="Автоматический анализатор логов")
     parser.add_argument('--start_date', required=True)
     parser.add_argument('--end_date', required=True)
     parser.add_argument('--index', default='transaction-logs')
+    parser.add_argument('--time-field', help='Вручную указать поле времени')
+    parser.add_argument('--status-field', help='Вручную указать поле статуса')
+    parser.add_argument('--service-field', help='Вручную указать поле сервиса')
+    parser.add_argument('--duration-field', help='Вручную указать поле длительности')
+    parser.add_argument('--group-fields', nargs='*', default=[], help='Вручную указать поля для группировки')
     args = parser.parse_args()
 
-    # Создаём SparkSession с конфигурацией для Elasticsearch
-    spark = SparkSession.builder \
-        .appName("LogAnalytics") \
-        .config("spark.es.nodes", "elasticsearch") \
-        .config("spark.es.port", "9200") \
-        .config("spark.es.nodes.wan.only", "true") \
-        .config("spark.sql.adaptive.enabled", "true") \
-        .getOrCreate()
+    es = Elasticsearch(['http://elasticsearch:9200'], request_timeout=30)
 
-    # Читаем данные из Elasticsearch (фильтруем по дате прямо в запросе)
-    df = spark.read.format("org.elasticsearch.spark.sql") \
-        .option("es.resource", args.index) \
-        .option("es.query", f'{{"range": {{"timestamp": {{"gte": "{args.start_date}", "lte": "{args.end_date}"}}}}}}') \
-        .load()
+    # Если поля не заданы явно, определяем автоматически
+    if not args.time_field or not args.status_field or not args.service_field or not args.duration_field:
+        try:
+            time_field, status_field, service_field, duration_field, extra_fields = autodetect_fields(es, args.index)
+        except Exception as e:
+            print(f"⚠️ Не удалось автоматически определить поля: {e}. Используем стандартные.")
+            time_field, status_field, service_field, duration_field = 'timestamp', 'status', 'service', 'duration_ms'
+            extra_fields = []
+    else:
+        time_field = args.time_field
+        status_field = args.status_field
+        service_field = args.service_field
+        duration_field = args.duration_field
+        extra_fields = args.group_fields
 
-    # Добавляем колонку с датой (без времени) для группировки
-    df = df.withColumn("date", to_date(col("timestamp")))
+    # Фильтр по дате
+    query = {"range": {time_field: {"gte": args.start_date, "lte": args.end_date}}}
+    total_count = es.count(index=args.index, body={"query": query})['count']
+    if total_count == 0:
+        return f"⚠️ Данные за период {args.start_date} – {args.end_date} в индексе {args.index} отсутствуют."
 
-    # 1. Общая статистика
-    total = df.count()
-    success_count = df.filter(col("status") == "success").count()
-    failure_count = total - success_count
-    avg_duration = df.select(avg("duration_ms")).collect()[0][0]
+    # Агрегации
+    aggs = build_aggregations(time_field, status_field, service_field, duration_field, extra_fields)
+    response = es.search(index=args.index, size=0, body={"query": query, "aggs": aggs})
 
-    # 2. Топ сервисов по количеству ошибок
-    top_error_services = df.filter(col("status") == "failure") \
-        .groupBy("service") \
-        .agg(count("*").alias("failures")) \
-        .orderBy(col("failures").desc()) \
-        .limit(5) \
-        .collect()
+    # Извлечение результатов (упрощённо)
+    result = {}
+    result['total'] = response['aggregations']['total_count']['value']
+    result['avg_duration'] = response['aggregations']['avg_duration']['value']
+    if 'status_summary' in response['aggregations']:
+        result['statuses'] = {b['key']: b['doc_count'] for b in response['aggregations']['status_summary']['buckets']}
+    if 'top_error_services' in response['aggregations']:
+        services = response['aggregations']['top_error_services']['buckets']
+        result['top_services'] = [(s['key'], s['failures']['doc_count']) for s in services if s['failures']['doc_count'] > 0]
+    if 'daily_stats' in response['aggregations']:
+        buckets = response['aggregations']['daily_stats']['buckets']
+        total_days = len(buckets)
+        sample = buckets[:5] + buckets[-5:] if total_days > 10 else buckets
+        result['daily'] = [{'date': b['key_as_string'], 'total': b['doc_count'],
+                            'success': b.get('success', {}).get('doc_count', 0),
+                            'failure': b.get('failure', {}).get('doc_count', 0)} for b in sample]
+        result['total_days'] = total_days
+    for field in extra_fields:
+        key = f'group_by_{field}'
+        if key in response['aggregations']:
+            result[f'group_{field}'] = [(b['key'], b['doc_count']) for b in response['aggregations'][key]['buckets']]
 
-    # 3. Ежедневная статистика (выборочно: первые 5 и последние 5 дней)
-    daily_stats = df.groupBy("date") \
-        .agg(
-            count("*").alias("total"),
-            sum(when(col("status") == "success", 1).otherwise(0)).alias("success"),
-            sum(when(col("status") == "failure", 1).otherwise(0)).alias("failures")
-        ) \
-        .orderBy("date")
-
-    all_dates = daily_stats.collect()
-    sample_dates = all_dates[:5] + all_dates[-5:] if len(all_dates) > 10 else all_dates
-
-    # Формируем текстовый отчёт
+    # Формирование отчёта (как в предыдущей версии)
     report = []
     report.append(f"📊 Аналитика по индексу **{args.index}**")
     report.append(f"📅 Период: {args.start_date} – {args.end_date}")
-    report.append(f"📄 Всего записей: **{total:,}**")
-    report.append(f"✅ Успешных: **{success_count:,}** ({success_count/total*100:.1f}%)")
-    report.append(f"❌ Ошибок: **{failure_count:,}** ({failure_count/total*100:.1f}%)")
-    report.append(f"⏱️ Средняя длительность: **{avg_duration:.0f} мс**")
-    report.append("")
-    report.append("**🔝 Топ-5 сервисов по ошибкам:**")
-    for row in top_error_services:
-        report.append(f"  - {row['service']}: {row['failures']:,} ошибок")
-    report.append("")
-    report.append("**📈 Выборочная дневная статистика:**")
-    for row in sample_dates:
-        date_str = row['date'].strftime("%Y-%m-%d")
-        report.append(f"  {date_str}: всего {row['total']:,} (успех {row['success']:,}, ошибки {row['failures']:,})")
-    if len(all_dates) > 10:
-        report.append(f"  ... и ещё {len(all_dates)-10} дней")
+    report.append(f"📄 Всего записей: **{result['total']:,}**")
+    if 'statuses' in result:
+        for st, cnt in result['statuses'].items():
+            pct = cnt / result['total'] * 100
+            report.append(f"{'✅' if st == 'success' else '❌'} {st.capitalize()}: **{cnt:,}** ({pct:.1f}%)")
+    report.append(f"⏱️ Средняя длительность: **{result['avg_duration']:.0f} мс**")
+    if 'top_services' in result and result['top_services']:
+        report.append("")
+        report.append("**🔝 Топ-сервисов по ошибкам:**")
+        for svc, cnt in result['top_services']:
+            report.append(f"  - {svc}: {cnt:,} ошибок")
+    if 'daily' in result:
+        report.append("")
+        report.append("**📈 Выборочная дневная статистика:**")
+        for day in result['daily']:
+            report.append(f"  {day['date']}: всего {day['total']:,} (успех {day['success']:,}, ошибки {day['failure']:,})")
+        if result.get('total_days', 0) > 10:
+            report.append(f"  ... и ещё {result['total_days']-10} дней")
+    for field in extra_fields:
+        key = f'group_{field}'
+        if key in result:
+            report.append("")
+            report.append(f"**Группировка по {field}:**")
+            for val, cnt in result[key][:5]:
+                report.append(f"  - {val}: {cnt:,}")
 
-    spark.stop()
     return "\n".join(report)
 
 if __name__ == '__main__':

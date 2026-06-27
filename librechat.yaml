@@ -106,7 +106,7 @@ endpoints:
     # 5. OpenModel API
     - name: 'OpenModel'
       apiKey: '${OPENMODEL_API_KEY}'
-      baseURL: 'https://api.openmodel.ai//v1/responses'
+      baseURL: 'https://api.openmodel.ai/v1'
       models:
         default: ['gpt-5.4']
         available:
@@ -120,9 +120,7 @@ endpoints:
           - 'kimi-k2.5'
         fetch: true
       titleConvo: true
-      titleModel: 'gpt-5.4'
       modelDisplayLabel: 'OpenModel'
-
 # ==============================================
 # НАСТРОЙКИ MCP (Model Context Protocol)
 # ==============================================
