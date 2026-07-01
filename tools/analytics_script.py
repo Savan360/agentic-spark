@@ -7,16 +7,16 @@ def autodetect_fields(es, index):
     """Определяет поля времени, статуса, сервиса, длительности и группировки."""
     # Получаем маппинг
     mapping = es.indices.get_mapping(index=index)[index]['mappings']['properties']
-    
+
     # Получаем один документ
     doc = es.search(index=index, size=1)['hits']['hits'][0]['_source']
-    
+
     time_field = None
     status_field = None
     service_field = None
     duration_field = None
     extra_fields = []
-    
+
     # Определяем возможные поля по именам и типам
     for field, info in mapping.items():
         field_type = info.get('type', '')
@@ -39,7 +39,7 @@ def autodetect_fields(es, index):
         # Дополнительные поля для группировки (keyword, не использованные выше)
         if field_type == 'keyword' and field not in [time_field, status_field, service_field, duration_field]:
             extra_fields.append(field)
-    
+
     # Если какие-то поля не найдены, используем стандартные имена
     if time_field is None:
         time_field = 'timestamp'
@@ -49,10 +49,10 @@ def autodetect_fields(es, index):
         service_field = 'service'
     if duration_field is None:
         duration_field = 'duration_ms'
-    
+
     # Ограничим количество дополнительных полей до 3
     extra_fields = extra_fields[:3]
-    
+
     return time_field, status_field, service_field, duration_field, extra_fields
 
 def build_aggregations(time_field, status_field, service_field, duration_field, extra_fields):
@@ -115,9 +115,18 @@ def main():
         try:
             time_field, status_field, service_field, duration_field, extra_fields = autodetect_fields(es, args.index)
         except Exception as e:
-            print(f"⚠️ Не удалось автоматически определить поля: {e}. Используем стандартные.")
-            time_field, status_field, service_field, duration_field = 'timestamp', 'status', 'service', 'duration_ms'
-            extra_fields = []
+            # В случае ошибки возвращаем JSON с ошибкой
+            error_output = {
+                "report": f"⚠️ Не удалось автоматически определить поля: {e}. Используем стандартные.",
+                "fields": {
+                    "time_field": "timestamp",
+                    "status_field": "status",
+                    "service_field": "service",
+                    "duration_field": "duration_ms",
+                    "extra_fields": []
+                }
+            }
+            return json.dumps(error_output, ensure_ascii=False)
     else:
         time_field = args.time_field
         status_field = args.status_field
@@ -129,13 +138,23 @@ def main():
     query = {"range": {time_field: {"gte": args.start_date, "lte": args.end_date}}}
     total_count = es.count(index=args.index, body={"query": query})['count']
     if total_count == 0:
-        return f"⚠️ Данные за период {args.start_date} – {args.end_date} в индексе {args.index} отсутствуют."
+        output = {
+            "report": f"⚠️ Данные за период {args.start_date} – {args.end_date} в индексе {args.index} отсутствуют.",
+            "fields": {
+                "time_field": time_field,
+                "status_field": status_field,
+                "service_field": service_field,
+                "duration_field": duration_field,
+                "extra_fields": extra_fields
+            }
+        }
+        return json.dumps(output, ensure_ascii=False)
 
     # Агрегации
     aggs = build_aggregations(time_field, status_field, service_field, duration_field, extra_fields)
     response = es.search(index=args.index, size=0, body={"query": query, "aggs": aggs})
 
-    # Извлечение результатов (упрощённо)
+    # Извлечение результатов
     result = {}
     result['total'] = response['aggregations']['total_count']['value']
     result['avg_duration'] = response['aggregations']['avg_duration']['value']
@@ -157,7 +176,7 @@ def main():
         if key in response['aggregations']:
             result[f'group_{field}'] = [(b['key'], b['doc_count']) for b in response['aggregations'][key]['buckets']]
 
-    # Формирование отчёта (как в предыдущей версии)
+    # Формирование текстового отчёта
     report = []
     report.append(f"📊 Аналитика по индексу **{args.index}**")
     report.append(f"📅 Период: {args.start_date} – {args.end_date}")
@@ -187,7 +206,18 @@ def main():
             for val, cnt in result[key][:5]:
                 report.append(f"  - {val}: {cnt:,}")
 
-    return "\n".join(report)
+    # Возвращаем JSON с отчётом и полями
+    output = {
+        "report": "\n".join(report),
+        "fields": {
+            "time_field": time_field,
+            "status_field": status_field,
+            "service_field": service_field,
+            "duration_field": duration_field,
+            "extra_fields": extra_fields
+        }
+    }
+    return json.dumps(output, ensure_ascii=False)
 
 if __name__ == '__main__':
     print(main())

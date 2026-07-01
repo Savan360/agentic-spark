@@ -1,0 +1,16 @@
+apiVersion: 1
+
+datasources:
+  - name: ClickHouse
+    type: grafana-clickhouse-datasource
+    access: proxy
+    url: http://clickhouse:8123
+    database: default
+    user: default
+    secureJsonData:
+      password: clickhouse_password_123   # замените на ваш пароль или используйте переменную
+    jsonData:
+      defaultDatabase: default
+      protocol: HTTP
+      port: 8123
+    isDefault: true
